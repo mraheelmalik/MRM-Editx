@@ -1,0 +1,73 @@
+name: Build MRM Editx
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: mkdir -p www && cp index.html www/
+      - run: npm install
+      - name: Add Quran text and font
+        run: |
+          mkdir -p www/quran www/fonts
+          cp node_modules/quran-json/dist/quran.json www/quran/quran.json
+          cp node_modules/@fontsource/amiri-quran/files/amiri-quran-arabic-400-normal.woff2 www/fonts/quran.woff2
+          node -e 'const d=require("./www/quran/quran.json");const n=d.reduce((a,s)=>a+s.verses.length,0);if(d.length!==114||n!==6236||!d.every(s=>s.transliteration&&s.verses.every(v=>v.text)))process.exit(1)'
+      - name: Add AI voice engine
+        run: |
+          mkdir -p www/ort www/models model
+          cp node_modules/onnxruntime-web/dist/ort.wasm.min.js www/ort/
+          cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm www/ort/
+          curl -fsSL -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-fp16.tar.bz2
+          echo "d54561979bd2e08a51e7dbd99ac36bb47564e089eefd403636dbca93e811bba2  model.tar.bz2" | sha256sum -c
+          tar -xjf model.tar.bz2 -C model --strip-components=1
+          cp model/vocals.fp16.onnx www/models/vocals.onnx
+          cp model/accompaniment.fp16.onnx www/models/accompaniment.onnx
+      - name: Add speech model
+        run: |
+          mkdir -p www/models/whisper whisper
+          curl -fsSL -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2
+          echo "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de  whisper.tar.bz2" | sha256sum -c
+          tar -xjf whisper.tar.bz2 -C whisper --strip-components=1
+          cp whisper/base-encoder.int8.onnx www/models/whisper/encoder.onnx
+          cp whisper/base-decoder.int8.onnx www/models/whisper/decoder.onnx
+          cp whisper/base-tokens.txt www/models/whisper/tokens.txt
+      - run: npx cap add android
+      - run: npx cap sync android
+      - name: Set version
+        run: sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" android/app/build.gradle
+      - name: Build test APK
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MRM-Editx-test-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Build signed AAB
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          (cd android && ./gradlew bundleRelease)
+          jarsigner -keystore "$RUNNER_TEMP/release.jks" -storepass:env KEYSTORE_PASSWORD \
+            -signedjar MRM-Editx.aab android/app/build/outputs/bundle/release/app-release.aab "$KEY_ALIAS"
+      - uses: actions/upload-artifact@v4
+        if: env.KEYSTORE_BASE64 != ''
+        with:
+          name: MRM-Editx-aab
+          path: MRM-Editx.aab
+          
