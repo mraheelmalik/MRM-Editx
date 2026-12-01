@@ -1,0 +1,18 @@
+{
+  "name": "mrm-editx",
+  "version": "1.4.0",
+  "private": true,
+  "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/app": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capacitor/filesystem": "^8.0.0",
+    "@capacitor/share": "^8.0.0",
+    "@fontsource/amiri-quran": "^5.0.0",
+    "onnxruntime-web": "1.22.0",
+    "quran-json": "3.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0"
+  }
+}
