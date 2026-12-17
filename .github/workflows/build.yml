@@ -8,6 +8,8 @@ on:
 jobs:
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -29,25 +31,38 @@ jobs:
           cp node_modules/quran-json/dist/quran.json www/quran/quran.json
           cp node_modules/@fontsource/amiri-quran/files/amiri-quran-arabic-400-normal.woff2 www/fonts/quran.woff2
           node -e 'const d=require("./www/quran/quran.json");const n=d.reduce((a,s)=>a+s.verses.length,0);if(d.length!==114||n!==6236||!d.every(s=>s.transliteration&&s.verses.every(v=>v.text)))process.exit(1)'
-      - name: Add AI voice engine
+      - name: Add AI engine (the models are NOT put in the app; they are downloaded inside the app when needed)
         run: |
-          mkdir -p www/ort www/models model
+          mkdir -p www/ort
           cp node_modules/onnxruntime-web/dist/ort.wasm.min.js www/ort/
           cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm www/ort/
+      - name: Publish AI models for in-app download (only when the release has no manifest yet)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=models-v1
+          if gh release view $TAG >/dev/null 2>&1 && gh release download $TAG -p manifest.json -D chk >/dev/null 2>&1; then
+            echo "Models already published, nothing to do"; exit 0
+          fi
+          mkdir -p pub model whisper
           curl -fsSL -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems-fp16.tar.bz2
           echo "d54561979bd2e08a51e7dbd99ac36bb47564e089eefd403636dbca93e811bba2  model.tar.bz2" | sha256sum -c
           tar -xjf model.tar.bz2 -C model --strip-components=1
-          cp model/vocals.fp16.onnx www/models/vocals.onnx
-          cp model/accompaniment.fp16.onnx www/models/accompaniment.onnx
-      - name: Add speech model
-        run: |
-          mkdir -p www/models/whisper whisper
+          cp model/vocals.fp16.onnx pub/vocals.onnx
+          cp model/accompaniment.fp16.onnx pub/accompaniment.onnx
           curl -fsSL -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2
           echo "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de  whisper.tar.bz2" | sha256sum -c
           tar -xjf whisper.tar.bz2 -C whisper --strip-components=1
-          cp whisper/base-encoder.int8.onnx www/models/whisper/encoder.onnx
-          cp whisper/base-decoder.int8.onnx www/models/whisper/decoder.onnx
-          cp whisper/base-tokens.txt www/models/whisper/tokens.txt
+          cp whisper/base-encoder.int8.onnx pub/whisper-encoder.onnx
+          cp whisper/base-decoder.int8.onnx pub/whisper-decoder.onnx
+          cp whisper/base-tokens.txt pub/whisper-tokens.txt
+          curl -fsSL --retry 3 -o pub/u2netp.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx || true
+          if [ ! -f pub/u2netp.onnx ] || [ "$(stat -c%s pub/u2netp.onnx)" -lt 1000000 ]; then rm -f pub/u2netp.onnx; fi
+          node -e 'const fs=require("fs"),c=require("crypto");const m={};for(const f of fs.readdirSync("pub")){const b=fs.readFileSync("pub/"+f);m[f]={size:b.length,sha256:c.createHash("sha256").update(b).digest("hex")}}fs.writeFileSync("manifest.json",JSON.stringify(m,null,1));console.log(m)'
+          gh release view $TAG >/dev/null 2>&1 || gh release create $TAG --title "AI models" --notes "Models that MRM Editx downloads inside the app when a feature first needs them."
+          gh release upload $TAG pub/* --clobber
+          gh release upload $TAG manifest.json --clobber
       - run: npx cap add android
       - run: npx cap sync android
       - name: Add gallery saving and app icon
@@ -219,4 +234,20 @@ jobs:
         with:
           name: MRM-Editx-aab
           path: MRM-Editx.aab
+      - name: Build signed APK (installs over the previous version, no uninstall needed)
+        if: env.KEYSTORE_BASE64 != ''
+        continue-on-error: true
+        run: |
+          [ -f "$RUNNER_TEMP/release.jks" ] || echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          (cd android && ./gradlew assembleRelease)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --out MRM-Editx-signed.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify MRM-Editx-signed.apk
+      - uses: actions/upload-artifact@v4
+        if: env.KEYSTORE_BASE64 != ''
+        continue-on-error: true
+        with:
+          name: MRM-Editx-signed-apk
+          path: MRM-Editx-signed.apk
           
